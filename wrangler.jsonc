@@ -1,5 +1,5 @@
 {
-  "name": "gorrila-gore",
+  "name": "gorrila-server",
   "main": "worker.js",
   "compatibility_date": "2026-06-01",
   "durable_objects": { "bindings": [{ "name": "GAME", "class_name": "GorrilaServer" }] },
