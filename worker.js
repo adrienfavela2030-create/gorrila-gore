@@ -3201,7 +3201,158 @@ var social = {
 };
 
 // src/site.js
-var SITE = { "index.html": "soon" };
+var SITE = {
+  "index.html": `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Gorrila Gore — Live Dashboard</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#090b0e;color:#f2f3f5;font:15px Arial,sans-serif;padding:22px}
+main{max-width:900px;margin:auto}.panel{background:#14181e;border:1px solid #292f38;border-radius:14px;padding:20px;margin:14px 0}
+h1{margin:0 0 8px;font-size:26px}h2{font-size:17px;margin:0 0 14px}
+.muted{color:#929ba8}.stats{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.stat{background:#1c222b;border-radius:10px;padding:17px}.number{font-size:32px;font-weight:bold;margin-top:8px}
+input,button{width:100%;padding:13px;margin:6px 0;border-radius:8px;border:1px solid #343c48;background:#0d1117;color:white;font-size:16px}
+button{background:#e5e7eb;color:#111;font-weight:bold;border:0}
+button:disabled{opacity:.5}table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:12px 8px;border-bottom:1px solid #292f38}
+.wrap{overflow-x:auto}.status{margin-top:10px;color:#aab3bf}.server{font-weight:bold}
+@media(max-width:500px){body{padding:13px}.panel{padding:15px}.number{font-size:27px}th,td{font-size:13px}}
+</style>
+</head>
+<body>
+<main>
+<h1>GORRILA GORE</h1>
+<div class="muted">Live player and server dashboard</div>
+<section class="panel" id="login">
+<h2>Owner / Co-owner login</h2>
+<form id="form">
+<input id="name" placeholder="Account name" autocomplete="username">
+<input id="pass" type="password" placeholder="Account password" autocomplete="current-password">
+<input id="code" placeholder="Or enter a one-time headset code">
+<button id="submit">Sign in</button>
+</form>
+<div class="status" id="status">Sign in with your owner or co-owner account</div>
+</section>
+<section id="dashboard" hidden>
+<div class="stats">
+<div class="stat"><div class="muted">Players online</div><div class="number" id="online">—</div></div>
+<div class="stat"><div class="muted">Active servers</div><div class="number" id="count">—</div></div>
+</div>
+<div class="panel">
+<h2>Live servers</h2>
+<div class="wrap"><table>
+<thead><tr><th>Server</th><th>Players</th><th>Map</th><th>Status</th></tr></thead>
+<tbody id="servers"><tr><td colspan="4">Waiting for server data...</td></tr></tbody>
+</table></div>
+<div class="status" id="connection">Connecting...</div>
+</div>
+<button id="logout">Sign out</button>
+</section>
+</main>
+<script src="/control/app.js" defer></script>
+</body>
+</html>`,
+  "app.js": `(()=>{
+const $=id=>document.getElementById(id);
+let token="",socket=null,retry=null;
+function status(t){$("status").textContent=t}
+function showLogin(t){
+ $("login").hidden=false;$("dashboard").hidden=true;
+ if(t)status(t);
+}
+function showDashboard(){
+ $("login").hidden=true;$("dashboard").hidden=false;
+}
+function connect(){
+ if(!token)return;
+ clearTimeout(retry);
+ const scheme=location.protocol==="https:"?"wss:":"ws:";
+ socket=new WebSocket(scheme+"//"+location.host+"/control/stream");
+ $("connection").textContent="Connecting...";
+ socket.onopen=()=>socket.send(JSON.stringify({t:"auth",tok:token}));
+ socket.onmessage=e=>{
+  let m;try{m=JSON.parse(e.data)}catch{return}
+  if(m.t==="in"){
+   showDashboard();
+   socket.send(JSON.stringify({t:"page",k:"servers"}));
+   $("connection").textContent="Live connection";
+  }
+  if(m.t==="servers")render(m);
+  if(m.t==="out"){
+   token="";
+   if(socket){socket.close();socket=null}
+   showLogin(m.why||"Please sign in again");
+  }
+ };
+ socket.onclose=()=>{
+  if(token){
+   $("connection").textContent="Disconnected — reconnecting...";
+   retry=setTimeout(connect,3000);
+  }
+ };
+ socket.onerror=()=>{$("connection").textContent="Connection error";};
+}
+function render(m){
+ $("online").textContent=Number(m.online)||0;
+ const list=Array.isArray(m.list)?m.list:[];
+ $("count").textContent=list.length;
+ const body=$("servers");body.replaceChildren();
+ if(!list.length){
+  const tr=document.createElement("tr"),td=document.createElement("td");
+  td.colSpan=4;td.textContent="No active servers";
+  tr.append(td);body.append(tr);return;
+ }
+ for(const s of list){
+  const tr=document.createElement("tr");
+  for(const value of [
+   s.code||"—",
+   (s.n??0)+"/"+(s.max??"?"),
+   s.map||"—",
+   s.close>=0?"Closing":s.phase||"Online"
+  ]){
+   const td=document.createElement("td");td.textContent=String(value);tr.append(td);
+  }
+  body.append(tr);
+ }
+}
+$("form").addEventListener("submit",async e=>{
+ e.preventDefault();
+ const code=$("code").value.trim();
+ const name=$("name").value.trim();
+ const pass=$("pass").value;
+ const body=code?{code}:{name,pass};
+ if(!code&&(!name||!pass)){status("Enter your account name and password");return}
+ $("submit").disabled=true;status("Signing in...");
+ try{
+  const r=await fetch("/control/login",{
+   method:"POST",headers:{"content-type":"application/json"},
+   body:JSON.stringify(body)
+  });
+  const data=await r.json();
+  if(!data.ok||!data.tok){status(data.text||"Sign-in failed");return}
+  token=data.tok;
+  $("pass").value="";$("code").value="";
+  connect();
+ }catch{status("Could not reach the server")}
+ finally{$("submit").disabled=false}
+});
+$("logout").addEventListener("click",()=>{
+ const old=socket;
+ token="";
+ clearTimeout(retry);
+ if(old&&old.readyState===WebSocket.OPEN)old.send(JSON.stringify({t:"logout"}));
+ if(old)old.close();
+ socket=null;
+ showLogin("Signed out");
+});
+setInterval(()=>{
+ if(socket&&socket.readyState===WebSocket.OPEN)
+  socket.send(JSON.stringify({t:"ping"}));
+},20000);
+})();`
+};
 
 // src/credits.js
 var CREDITS = '# Credits\n\nEvery sound of Gorrila Gore was mixed from the recordings below (cut, pitched, layered, filtered) or made from scratch.\n\n## Recordings under a Creative Commons Attribution licence\n\nCC BY 3.0: https://creativecommons.org/licenses/by/3.0/   CC BY 4.0: https://creativecommons.org/licenses/by/4.0/\n\n- **Aris621** (CC BY 3.0): https://freesound.org/people/Aris621/sounds/435238/, https://freesound.org/people/Aris621/sounds/478145/\n- **Audionautics** (CC BY 3.0): https://freesound.org/people/Audionautics/sounds/133968/\n- **blouhond** (CC BY 3.0): https://freesound.org/people/blouhond/sounds/163604/\n- **bmlake** (CC BY 3.0): https://freesound.org/people/bmlake/sounds/251617/\n- **DeVern** (CC BY 3.0): https://freesound.org/people/DeVern/sounds/610761/\n- **dheming** (CC BY 4.0): https://freesound.org/people/dheming/sounds/177783/\n- **DoctorBoomstick** (CC BY 4.0): Audio was recorded by myself closing the door of a metal cabinet gunsafe, Audio was recorded by myself opening the door of a metal cabinet gunsafe\n- **duckduckpony** (CC BY 3.0): https://freesound.org/s/204017/, https://freesound.org/s/204033/, https://freesound.org/s/204035/\n- **EminYILDIRIM** (CC BY 4.0): https://freesound.org/people/EminYILDIRIM/sounds/554284/\n- **FairlySadPanda** (CC BY 4.0): https://github.com/space-wizards/space-station-14/pull/37936\n- **Frederik_Sunne** (CC BY 3.0): https://freesound.org/people/Frederik_Sunne/sounds/324138/\n- **Garuda1982** (CC BY 4.0): https://freesound.org/people/Garuda1982/sounds/560310/\n- **geodylabs** (CC BY 4.0): https://freesound.org/people/geodylabs/sounds/122803/\n- **Halleck** (CC BY 3.0): https://freesound.org/people/Halleck/sounds/121621/\n- **InspectorJ** (CC BY 4.0): https://freesound.org/people/InspectorJ/sounds/352201/, https://freesound.org/people/InspectorJ/sounds/398703/, https://freesound.org/people/InspectorJ/sounds/411642/\n- **JaimeLopes** (CC BY 3.0): https://freesound.org/people/JaimeLopes/sounds/442766/\n- **JoelAudio** (CC BY 4.0): https://freesound.org/people/JoelAudio/sounds/135452/, https://freesound.org/people/JoelAudio/sounds/135453/\n- **juskiddink** (CC BY 4.0): https://freesound.org/people/juskiddink/sounds/66956/\n- **jzdnvdoosj** (CC BY 3.0): https://freesound.org/people/jzdnvdoosj/sounds/626262/\n- **klankbeeld** (CC BY 4.0): https://freesound.org/people/klankbeeld/sounds/181954/\n- **kyles** (CC BY 4.0): https://freesound.org/people/kyles/sounds/453260/\n- **MoveAwayPodcast** (CC BY 3.0): https://freesound.org/people/MoveAwayPodcast/sounds/555732/\n- **Nagaty Studio** (CC BY 3.0): https://www.youtube.com/watch?v=pz6eZbESlU8\n- **original_sound** (CC BY 3.0): https://freesound.org/people/original_sound/sounds/376818/\n- **pfranzen** (CC BY 4.0): https://freesound.org/people/pfranzen/sounds/322744/\n- **phantastonia** (CC BY 4.0): https://freesound.org/people/phantastonia/sounds/273152/\n- **PixelTheKermit, Dutch-VanDerLinde** (CC BY 4.0): https://github.com/space-wizards/space-station-14/pull/13945, https://github.com/space-wizards/space-station-14/pull/23548\n- **ryanconway** (CC BY 3.0): https://freesound.org/people/ryanconway/sounds/260739/\n- **SilverIllusionist** (CC BY 3.0): https://freesound.org/people/SilverIllusionist/sounds/470587/\n- **Snapper4298** (CC BY 4.0): https://freesound.org/people/Snapper4298/packs/11176/\n- **SonoFxAudio** (CC BY 4.0): https://freesound.org/people/SonoFxAudio/sounds/656676/\n- **SoundsnapFX** (CC BY 3.0): https://freesound.org/people/SoundsnapFX/sounds/583964/\n- **TechspiredMinds** (CC BY 4.0): https://freesound.org/s/728757/, https://freesound.org/s/728758/, https://freesound.org/s/728759/\n- **Teh_Bucket** (CC BY 3.0): https://freesound.org/people/Teh_Bucket/sounds/518739/\n- **THE_bizniss** (CC BY 3.0): https://freesound.org/people/THE_bizniss/sounds/39318/\n- **tim.kahn** (CC BY 4.0): https://freesound.org/people/tim.kahn/sounds/631835/\n- **Tomlija** (CC BY 3.0): https://freesound.org/people/Tomlija/sounds/99565/\n- **Trogg** (CC BY 4.0): https://freesound.org/people/Trogg/sounds/489478/\n- **volivieri** (CC BY 4.0): https://freesound.org/people/volivieri/sounds/37190/\n- **Winry Marini** (CC BY 3.0): https://youtu.be/QIhwzsk5bww\n\n## Public domain (CC0). Thank you all the same\n\n- CC-Sounds for Cataclysm DDA (CC0 recordings): 73 recordings\n- Kenney, kenney.nl (CC0): 29 recordings\n- Space Station 14 (CC0 recordings): 88 recordings\n- Versilian Community Sample Library (CC0): 154 recordings\n\n## Speaking voices\n\n- Kokoro-82M by hexgrad (Apache License 2.0, https://www.apache.org/licenses/LICENSE-2.0)\n\n## Under the BSD licence\n\n- LibreQuake sounds. Copyright (c) 2019-2023 Contributors to the LibreQuake project. All rights reserved.\n- Freedoom sounds. Copyright (c) 2001-2027 Contributors to the Freedoom project. All rights reserved.\n\nRedistribution and use in source and binary forms, with or without modification, are permitted provided that the following conditions are met: Redistributions of source code must retain the above copyright notice, this list of conditions and the following disclaimer. Redistributions in binary form must reproduce the above copyright notice, this list of conditions and the following disclaimer in the documentation and/or other materials provided with the distribution. Neither the name of the project nor the names of its contributors may be used to endorse or promote products derived from this software without specific prior written permission.\n\nTHIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.\n\n## The engine\n\n- This game uses Godot Engine. Copyright (c) 2014-present Godot Engine contributors. Copyright (c) 2007-2014 Juan Linietsky, Ariel Manzur. MIT licence:\n\nPermission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions: The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.\n\nTHE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.\n\n- Khronos OpenXR loader. Copyright (c) The Khronos Group Inc. Apache License 2.0.\n- Fonts: VT323 by Peter Hull, Pixelify Sans by Stefie Justprince (SIL Open Font License 1.1), DejaVu Sans Mono.\n';
