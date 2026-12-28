@@ -3328,7 +3328,9 @@ $("form").addEventListener("submit",async e=>{
  try{
   const r=await fetch("/control/login",{
    method:"POST",headers:{"content-type":"application/json"},
-   body:JSON.stringify(body)
+   body:JSON.stringify({
+ ownerCode:document.getElementById("ownerCode").value
+})
   });
   const data=await r.json();
   if(!data.ok||!data.tok){status(data.text||"Sign-in failed");return}
@@ -3736,27 +3738,57 @@ var web = {
     const no = /* @__PURE__ */ __name((text, status = 403) => ({ status, json: { ok: 0, text } }), "no");
     const ip = "ip:" + (info2.ip || "?"), wait = this.tries(ip, 12, now);
     if (wait) return no("too many tries. wait " + wait + " minutes", 429);
-    let dev = null;
-    if (typeof body.code === "string" && body.code) {
-      const code2 = body.code.toUpperCase().replace(/[^0-9A-Z]/g, ""), c = this.codes && this.codes.get(code2);
-      if (!c || c.until < now) {
-        this.failed(ip, now);
-        return no("that code is wrong or too old. make a new one in the headset");
-      }
-      this.codes.delete(code2);
-      dev = c.dev;
-    } else if (typeof body.name === "string" && typeof body.pass === "string") {
-      const name = body.name.toUpperCase().trim(), key = "who:" + name, hold = this.tries(key, 6, now);
-      if (hold) return no("too many tries for this account. wait " + hold + " minutes", 429);
-      const d = /^[A-Z0-9_]{3,12}$/.test(name) ? await this.store.get("name:" + name) : null, p = d && await this.store.get("pass:" + d);
-      const got = await stretch(body.pass.slice(0, 200), p ? p.salt : "00112233445566778899aabbccddeeff");
-      if (!p || !same(got, p.hash)) {
-        this.failed(ip, now);
-        this.failed(key, now);
-        return no("wrong name or password");
-      }
-      dev = d;
-    } else return no("enter the code from your headset", 400);
+let dev = null;
+
+if (typeof body.ownerCode === "string" && body.ownerCode) {
+  const want = String(this.ownerCode || "").trim().toUpperCase();
+  const got = body.ownerCode.trim().toUpperCase();
+
+  if (!want || !same(got, want)) {
+    this.failed(ip, now);
+    return no("wrong OWNER_CODE");
+  }
+
+  dev = await this.store.get("owner");
+
+  if (!dev) {
+    return no("the server owner has not been claimed yet");
+  }
+
+} else if (typeof body.code === "string" && body.code) {
+  const code2 = body.code.toUpperCase().replace(/[^0-9A-Z]/g, "");
+  const c = this.codes && this.codes.get(code2);
+
+  if (!c || c.until < now) {
+    this.failed(ip, now);
+    return no("that code is wrong or too old. make a new one in the headset");
+  }
+
+  this.codes.delete(code2);
+  dev = c.dev;
+
+} else if (typeof body.name === "string" && typeof body.pass === "string") {
+  const name = body.name.toUpperCase().trim();
+  const key = "who:" + name;
+  const hold = this.tries(key, 6, now);
+
+  if (hold) return no("too many tries for this account. wait " + hold + " minutes", 429);
+
+  const d = /^[A-Z0-9_]{3,12}$/.test(name) ? await this.store.get("name:" + name) : null;
+  const p = d && await this.store.get("pass:" + d);
+  const got = await stretch(body.pass.slice(0, 200), p ? p.salt : "00112233445566778899aabbccddeeff");
+
+  if (!p || !same(got, p.hash)) {
+    this.failed(ip, now);
+    this.failed(key, now);
+    return no("wrong name or password");
+  }
+
+  dev = d;
+
+} else {
+  return no("enter OWNER_CODE", 400);
+}
     const on = this.online.get(dev), acc = on ? on.acc : await this.store.get("acc:" + dev);
     if (await this.store.get("ban:" + dev)) return no("this account is banned");
     if (!this.webMay(acc)) {
@@ -5648,498 +5680,4 @@ var Game = class {
     this.near(p.room, p.map, { t: "ev", e: "shift", v: p.id, on: p.shifted ? 1 : 0, b: this.body(p) });
     this.share(p);
   }
-  /** nothing solid between two spots (a little slack for corners) */
-  reach(map, a, b, from = 0.05) {
-    const g = geo(map), n = Math.min(160, Math.ceil(dist3(a, b) / 0.07));
-    for (let i = 1; i < n; i++) if (clearance(g, a[0] + (b[0] - a[0]) * i / n, a[1] + (b[1] - a[1]) * i / n, a[2] + (b[2] - a[2]) * i / n, 0.1) < -from) return false;
-    return true;
-  }
-  /** gorrilas can box each other: a shove and a stagger, never a wound.  Staff can switch it off for everybody */
-  on_punch(p, m, now) {
-    const v = p.room.players.get(m.v);
-    if (!this.cfg.punch || !v || v === p || v.dummy || v.hidden || p.hidden || v.map !== p.map || !p.at || !v.at || p.alive === false || v.alive === false || p.held || v.held) return;
-    if (this.playing(p) && (p.monster || v.monster || p.infected || v.infected)) return;
-    if (now - (p.hitT || 0) < 450 || now - (v.shoved || 0) < 350) return;
-    const s = Math.max(0, Math.min(9, num5(m.s) ? m.s : 0)), hand = p.hands && p.hands[m.h === 1 ? 1 : 0];
-    if (s < 2 || dist3(p.at, v.at) > 1.9 || !hand || dist3(hand, v.at) > 0.85 || !this.reach(p.map, p.at, v.at)) return;
-    p.hitT = now;
-    v.shoved = now;
-    const d = vec(m.d, 9) || [0, 0, 0], l = Math.hypot(d[0], d[2]) || 1, k = 1.6 + s * 0.42;
-    this.near(p.room, p.map, { t: "ev", e: "shove", v: v.id, by: p.id, s: +s.toFixed(1), head: m.head ? 1 : 0, d: [+(d[0] / l * k).toFixed(2), +(0.9 + s * 0.16).toFixed(2), +(d[2] / l * k).toFixed(2)], b: this.body(v) });
-  }
-  // ------------------------------------------------------------ SPYDER: the web shot and the web it swings on
-  on_web(p, m, now) {
-    if (!this.playing(p) || p.monster !== 7 || !this.isBeast(p) || p.alive === false || now < p.room.live) return;
-    const h = m.h === 1 ? 1 : 0, o = vec(m.o), d = vec(m.d, 1);
-    if (!o || !d || !p.at || dist3(o, p.at) > 2.6) return;
-    if (now - (p.webT || 0) < 1950) return this.tell(p, { t: "wait", k: "web", left: 2 - (now - p.webT) / 1e3 });
-    p.webT = now;
-    p.webH = h;
-    this.near(p.room, p.map, { t: "web", v: p.id, h, o, d });
-  }
-  /** out of the web.  For a moment no other one sticks */
-  loosen(v) {
-    v.webbed = null;
-    v.webFree = Date.now() + 2500;
-    reset(v, 1500);
-    this.near(v.room, v.map, { t: "ev", e: "unweb", v: v.id, b: this.body(v) });
-  }
-  /** shaking your arms gets you out sooner */
-  on_wiggle(p, m, now) {
-    const w = p.webbed;
-    if (!w || now - (w.last || 0) < 180) return;
-    w.last = now;
-    w.until = Math.max(w.since + 1500, w.until - 420);
-    this.near(p.room, p.map, { t: "wig", v: p.id }, p);
-  }
-  /** a friend tears it off the wall */
-  on_free(p, m, now) {
-    const v = p.room.players.get(m.v);
-    if (!v || v === p || !v.webbed || v.map !== p.map || p.alive === false || p.hidden || p.held || p.webbed || this.isBeast(p) || p.infected || !p.at || dist3(p.at, v.webbed.at) > 1.9 || now - v.webbed.since < 500) return;
-    this.loosen(v);
-  }
-  on_rope(p, m, now) {
-    const at = m.p === null ? null : vec(m.p);
-    if (!at) {
-      if (p.rope) {
-        p.rope = null;
-        p.ropeT = now;
-        this.near(p.room, p.map, { t: "rope", v: p.id, p: null }, p);
-      }
-      return;
-    }
-    if (!this.playing(p) || p.monster !== 7 || !this.isBeast(p) || p.alive === false || now < p.room.live || !p.at) return;
-    if (!p.rope && now - (p.ropeT || 0) < 4950) return this.tell(p, { t: "wait", k: "rope", left: 5 - (now - p.ropeT) / 1e3 });
-    const len = dist3(p.at, at);
-    if (len > 24 || clearance(geo(p.map), at[0], at[1], at[2], 1) > 0.5) return;
-    p.rope = { p: at, len, t: now };
-    this.near(p.room, p.map, { t: "rope", v: p.id, h: m.h === 1 ? 1 : 0, p: at }, p);
-  }
-  on_act(p, m, now) {
-    const room = p.room;
-    if (!this.playing(p) || p.alive === false || now < room.live || !(p.monster || p.infected) || p.monster && room.mode === "shape" && !p.shifted) return;
-    const v = room.players.get(m.v);
-    if (!v || v === p || v.map !== p.map || !v.part || v.alive === false || v.monster || v.infected) return;
-    if (p.at && v.at && dist3(p.at, v.at) > (m.e === "web" ? 17 : 4.5)) return;
-    const mine = v.held && v.held.by === p.id;
-    const ev = { t: "ev", e: m.e, v: v.id, by: p.id };
-    const d = vec(m.d, 14);
-    if (d) ev.d = d;
-    const arm = m.arm === 1 ? 1 : 0;
-    if (p.infected) {
-      if (m.e !== "infect") return;
-      v.infected = true;
-      p.kills++;
-      this.quest(p, "catch");
-    } else if (m.e === "web") {
-      if (p.monster !== 7 || now - (p.webT || 0) > 1500 || v.held || v.webbed || now < (v.webFree || 0) || !p.at || !v.at || !this.reach(p.map, p.at, v.at)) return;
-      const g = geo(p.map), pin = g ? wallBehind(g, v.at, [v.at[0] - p.at[0], 0, v.at[2] - p.at[2]]) : { at: v.at, n: [0, 1, 0] };
-      v.webbed = { by: p.id, h: p.webH || 0, since: now, until: now + 5200, at: pin.at, n: pin.n };
-      Object.assign(ev, { h: v.webbed.h, at: pin.at, n: pin.n });
-      if (v.dummy) v.at = [...pin.at];
-    } else if (m.e === "punch") {
-      if (!this.cfg.punch || now - (p.hitT || 0) < 250) return;
-      p.hitT = now;
-      const s = Math.max(0, Math.min(14, num5(m.s) ? m.s : 0)) * (p.monster === 4 ? 1.35 : 1);
-      if (s < 2) return;
-      const hurt = Math.max(6, (s - 2) * (s - 2) * 6.2 * (m.head ? 1.55 : 1));
-      v.hp = (v.hp ?? 100) - hurt;
-      v.hurtT = now;
-      ev.hurt = Math.round(hurt);
-      ev.head = m.head ? 1 : 0;
-      if (v.hp <= 0) {
-        ev.e = "kill";
-        ev.how = m.head && s > 7.5 ? "headshot" : "punch";
-        this.dead(p, v, ev);
-      } else {
-        const ko = hurt > 14 ? Math.min(6, 1.4 + hurt / 18) : 0;
-        if (ko) v.ko = now + ko * 1e3;
-        ev.ko = +ko.toFixed(1);
-        ev.daze = +Math.min(12, 2 + hurt / 8).toFixed(1);
-        if (hurt > 14 && mine === false && v.held) v.held = v.pull = null;
-      }
-    } else if (m.e === "grab") {
-      if (v.held || !["body", "low", "arm0", "arm1", "head"].includes(m.part)) return;
-      v.held = { by: p.id, hand: m.hand === 1 ? 1 : 0, part: m.part };
-      const o = vec(m.o, 0.6), q = Array.isArray(m.q) && m.q.length === 4 && m.q.every(num5) ? m.q.map((x) => +x.toFixed(3)) : null;
-      if (o) v.held.o = o;
-      if (q) v.held.q = q;
-      v.heldT = now;
-      v.pull = null;
-      v.webbed = null;
-    } else if (m.e === "pull") {
-      if (!mine) return;
-      v.pull = ["body", "low", "arm0", "arm1", "head"].includes(m.part) ? { hand: m.hand === 1 ? 1 : 0, part: m.part } : null;
-    } else if (m.e === "drop") {
-      if (!mine) return;
-      v.held = v.pull = null;
-    } else if (m.e === "break") {
-      if (!mine || v.arms[arm]) return;
-      v.arms[arm] = 1;
-      ev.arm = arm;
-    } else if (m.e === "rip") {
-      if (!mine || v.arms[arm] >= 2) return;
-      v.arms[arm] = m.fore ? 3 : 2;
-      v.heldT = now;
-      ev.arm = arm;
-      ev.fore = m.fore ? 1 : 0;
-      ev.items = [wire(this.add(room, { k: "arm", m: v.map, p: v.at || p.at, b: { look: this.view(v).look, arm, fore: ev.fore }, h: num5(m.hand) ? [p.id, m.hand ? 1 : 0, "body"] : null, last: p.id, lastT: now, life: 7e4, by: p.id }, false))];
-      if (v.held && v.held.part === "arm" + arm) v.held = null;
-      v.pull = null;
-      if (v.arms.every((a) => a >= 2)) v.bleed = now + 9e3;
-    } else if (m.e === "kill") {
-      const ok = { split: mine, head: mine, saw: p.monster === 2 || p.monster === 6, smash: p.monster === 4 && mine, spike: p.monster === 5, bite: p.monster === 7 && mine }[m.how];
-      if (!ok) return;
-      ev.how = m.how;
-      if (vec(m.n, 1)) ev.n = vec(m.n, 1);
-      if (vec(m.p, 1)) ev.p = vec(m.p, 1);
-      ev.hand = m.hand ? 1 : 0;
-      this.dead(p, v, ev);
-    } else return;
-    ev.b = this.body(v);
-    this.near(room, v.map, ev);
-    if (p.infected) this.share(v);
-    this.judge(room);
-  }
-  /** ends a life: leaves the right pieces behind and sends the player home a few seconds later.  A life ends once */
-  dead(p, v, ev) {
-    if (v.alive === false) return false;
-    const now = Date.now(), room = v.room, at = v.at || p && p.at || [0, 1, 0], by = p ? p.id : v.id, look = this.view(v).look;
-    v.alive = false;
-    v.held = v.pull = null;
-    v.webbed = null;
-    v.bleed = 0;
-    v.ko = 0;
-    v.died = now;
-    v.home_ = now + 4500;
-    if (p && !v.dummy) {
-      p.kills = (p.kills || 0) + 1;
-      this.quest(p, "catch");
-    }
-    if (v.acc.quests) {
-      const q = v.acc.quests.list.find((x) => x.id === "night");
-      if (q && !q.paid && q.n < 6 && v.map === "plant") q.n = 0;
-    }
-    const base = { m: v.map, p: at, last: by, lastT: now, life: ARENAS.includes(v.map) ? 6e4 : 15e4, by };
-    const body = /* @__PURE__ */ __name((x) => this.add(room, { ...base, k: "body", b: { look, arms: [...v.arms || [0, 0]], ...x } }, false), "body");
-    const out = [];
-    const n = ev.n || [1, 0, 0], c = ev.p || [0, 0, 0];
-    if (ev.how === "split" || ev.how === "saw") out.push(body({ cut: [...n, ...c] }), body({ cut: [...n.map((q) => -q), ...c] }));
-    else if (ev.how === "head" || ev.how === "headshot") out.push(body({ nohead: 1 }), this.add(room, { ...base, k: "head", b: { look }, h: ev.how === "head" && p ? [p.id, ev.hand || 0, "body"] : null }, false));
-    else if (ev.how === "smash" || ev.how === "boom") for (const a of [0, 1]) {
-      if ((v.arms || [0, 0])[a] < 2) out.push(this.add(room, { ...base, k: "arm", b: { look, arm: a, fore: 0 } }, false));
-    }
-    else if (ev.how !== "minced") out.push(body({}));
-    ev.items = [...ev.items || [], ...out.map(wire)];
-    const flesh = [...room.items.values()].filter((it) => ["body", "arm", "head"].includes(it.k));
-    for (const it of flesh.slice(0, Math.max(0, flesh.length - 16))) if (!it.h) this.drop(room, it);
-    return true;
-  }
-  /** deaths outside of a hunt */
-  die(v, how, by, d) {
-    if (v.alive === false) return;
-    const room = v.room, ev = { t: "ev", e: "kill", v: v.id, by, how };
-    if (d) ev.d = d;
-    for (const it of [...room.items.values()]) if (it.h && it.h[0] === v.id) this.loose(room, it, v.hands ? v.hands[it.h[1]] : v.at, [0, 1, 0], v.id);
-    if (v.acc.wear && v.map !== "party") {
-      const w = v.acc.wear;
-      v.acc.wear = null;
-      this.add(room, { k: "bag", t: w.t, o: w.o, m: v.map, p: v.at || [0, 1, 0], v: [0, 1, 0], own: v.dev, by: v.id });
-      this.save(v.acc);
-      this.me(v);
-    }
-    this.dead(null, v, ev);
-    ev.b = this.body(v);
-    this.near(room, v.map, ev);
-    this.judge(room);
-  }
-  bitten(room, map, v, m) {
-    const now = Date.now();
-    if (v.alive === false || v.map !== map) return;
-    if (m.k === 2 && now - (v.bite || 0) > 12e3) {
-      v.bite = now;
-      v.ko = now + 1800;
-      const dx = v.at[0] - m.x, dz = v.at[2] - m.z, l = Math.hypot(dx, dz) || 1;
-      return this.near(room, map, { t: "ev", e: "bite", v: v.id, by: 0, npc: m.id, ko: 1.8, daze: 6, d: [dx / l * 3.5, 2.2, dz / l * 3.5], b: this.body(v) });
-    }
-    this.die(v, { 1: "blink", 2: "bite", 3: "slam", 4: "thorns", 5: "drown", 6: "porter", 7: "whistle" }[m.k] || "slam", 0);
-    this.near(room, map, { t: "ate", npc: m.id, v: v.id });
-  }
-  on_smack(p, m, now) {
-    const n = p.room.npcs[p.map];
-    if (n && p.at && n.smack(m.n, p, now)) this.near(p.room, p.map, { t: "smacked", n: m.n, by: p.id });
-  }
-  /** pulling a dead body apart */
-  on_tear(p, m) {
-    const it = p.room.items.get(m.i);
-    if (!it || it.k !== "body" || it.m !== p.map || !it.h || !it.h2 || it.h[0] !== p.id && it.h2[0] !== p.id) return;
-    const b = it.b, room = p.room, now = Date.now(), base = { m: it.m, p: it.p, last: p.id, lastT: now, life: 6e4, by: p.id };
-    const out = { t: "torn", i: it.i, kind: m.kind, a: [] };
-    const arm = m.kind === "arm1" ? 1 : 0;
-    if (m.kind === "arm0" || m.kind === "arm1") {
-      if (b.arms[arm] >= 2) return;
-      b.arms[arm] = m.fore ? 3 : 2;
-      out.a.push(this.add(room, { ...base, k: "arm", b: { look: b.look, arm, fore: m.fore ? 1 : 0 } }, false));
-      const holds = it.h[2] === m.kind ? "h" : it.h2[2] === m.kind ? "h2" : null;
-      if (holds) {
-        out.a[0].h = [it[holds][0], it[holds][1], "body"];
-        if (holds === "h") it.h = it.h2;
-        it.h2 = null;
-      }
-    } else if (m.kind === "head") {
-      if (b.nohead) return;
-      b.nohead = 1;
-      out.a.push(this.add(room, { ...base, k: "head", b: { look: b.look } }, false));
-      const holds = it.h[2] === "head" ? "h" : it.h2[2] === "head" ? "h2" : null;
-      if (holds) {
-        out.a[0].h = [it[holds][0], it[holds][1], "body"];
-        if (holds === "h") it.h = it.h2;
-        it.h2 = null;
-      }
-    } else if (m.kind === "cut") {
-      const n = vec(m.n, 1), c = vec(m.p, 1);
-      if (!n || !c || b.cut2) return;
-      const key = b.cut ? "cut2" : "cut";
-      const other = this.add(room, { ...base, k: "body", b: { ...b, arms: [...b.arms], [key]: [...n.map((q) => -q), ...c] } }, false);
-      b[key] = [...n, ...c];
-      other.h = it.h2;
-      it.h2 = null;
-      out.a.push(other);
-    } else return;
-    out.a = [...out.a.map(wire), wire(it)];
-    this.near(room, it.m, out);
-  }
-  judge(room) {
-    if (room.phase !== "round") return;
-    const real = [...room.players.values()].filter((q) => q.part && q.sock && (q.map === room.map || q.alive === false));
-    if (!real.length) return this.finish(room, "");
-    if (room.mode === "hangout" || room.solo) return;
-    const hunters = real.filter((q) => (q.monster || q.infected) && q.alive !== false), prey = real.filter((q) => !q.monster && !q.infected && q.alive !== false && q.map === room.map);
-    if (!hunters.length) this.finish(room, "THE MONSTER IS GONE\ngorrilas win", true);
-    else if (!prey.length) this.finish(room, room.mode === "tag" ? "EVERYONE IS INFECTED" : "NOBODY SURVIVED\nthe monster wins");
-    else this.votes(room);
-  }
-  /** pays everybody once.  Coins only for real matches: more than one player, nobody stopped it, and not over in a blink */
-  finish(room, text, survived, stopped) {
-    if (room.phase !== "round") return;
-    const now = Date.now(), real = !room.solo && room.mode !== "hangout" && !stopped, fair = real && room.many >= 2 && now - room.began > 25e3;
-    room.phase = "over";
-    room.ends = now + 6500;
-    room.dummies = false;
-    for (const q of [...room.players.values()]) {
-      if (q.dummy) {
-        room.players.delete(q.id);
-        this.all(room, { t: "bye", id: q.id });
-        continue;
-      }
-      if (!q.part) continue;
-      const hunter = !!(q.monster || q.infected), lived = !hunter && q.map === room.map && q.alive !== false && !!survived, won = real && (hunter ? !survived && (q.kills || 0) > 0 : lived);
-      let volts = 0, xp = 0, coins = 0;
-      if (real) {
-        volts = hunter ? (q.kills || 0) * 45 + (won ? 60 : 15) : lived ? 140 : 25;
-        xp = (won ? 25 : 10) + (hunter ? (q.kills || 0) * 4 : 0);
-        this.quest(q, "play");
-        if (won) this.quest(q, "win");
-        if (lived) this.quest(q, "survive");
-        volts *= this.cfg.rules.volts;
-        xp *= this.cfg.rules.xp;
-        if (won && fair) {
-          const a = q.acc, d = Math.floor(now / 864e5), w = a.wins && a.wins.d === d ? a.wins : a.wins = { d, n: 0, c: 0 };
-          coins = Math.min(hunter ? 14 : 10, Math.max(0, 150 - w.c));
-          w.n++;
-          w.c += coins;
-        }
-      }
-      if (volts || xp || coins) this.gain(q, { volts, xp, coins });
-      this.tell(q, { t: "over", text: text || "TIME IS UP", volts, xp, coins, won: won ? 1 : 0 });
-    }
-    this.votes(room);
-  }
-  // ------------------------------------------------------------ the clock (10 times a second)
-  async tick() {
-    const now = Date.now(), slow = ++this.beat % 5 === 0;
-    this.drift = (this.drift || 0) * 0.95 + Math.max(0, now - (this.tickT || now - 100) - 100) * 0.05;
-    this.tickT = now;
-    this.tickWeb(now);
-    if (this.claims.size) await this.settle(now);
-    if (this.dooms && this.dooms.size) await this.tickDooms(now);
-    this.tickCrew(now).catch((e) => console.log("crew", e && e.stack));
-    if (now - (this.sweepT || 0) > 36e5) {
-      this.sweepT = now;
-      this.sweep(now).catch((e) => console.log("sweep", e && e.stack));
-    }
-    for (const room of [...this.rooms.values()]) {
-      for (const map in room.npcs) {
-        const herd = [...room.players.values()].filter((q) => q.sock && q.map === map);
-        if (!herd.length) continue;
-        const l = room.npcs[map].tick(now, herd);
-        if (l) this.near(room, map, { t: "n", l });
-      }
-      if ([...room.players.values()].some((q) => q.map === "plant")) this.tickBaby(room, now);
-      if ([...room.players.values()].some((q) => q.map === "party")) this.tickParty(room, now);
-      this.tickDoors(room, now);
-      this.tickRoom(room, now);
-      if (room.under) this.tickUnder(room, now);
-      if (!slow) continue;
-      room.rate = (room.rate || 0) * 0.8 + (room.rateN || 0) * 2 * 0.2;
-      room.rateN = 0;
-      if (room.phase === "vote" && now >= room.ends) this.start(room);
-      else if (room.phase === "round" && now >= room.ends) this.finish(room, room.mode === "hangout" ? "" : "THE GORRILAS SURVIVED", true);
-      else if (room.phase === "over" && now >= room.ends) {
-        const was = room.map;
-        room.phase = "lobby";
-        room.map = room.mode = "";
-        room.live = 0;
-        for (const it of [...room.items.values()]) if (it.m === was) this.drop(room, it);
-        delete room.doors[was];
-        for (const q of [...room.players.values()]) {
-          q.watch = false;
-          if (q.part) {
-            q.part = false;
-            q.vote = {};
-            if (q.map === was) this.go(q, "plant", "hunt");
-          } else if (q.map === was && q.sock) this.go(q, "plant", "hunt");
-        }
-        this.votes(room);
-      }
-      for (const q of room.players.values()) if ((q.vote.map || q.vote.mode) && q.map === "plant" && !this.inHunt(q)) q.vote = {};
-      const crowd = this.crowd(room).length;
-      if (crowd !== room.crowd) {
-        room.crowd = crowd;
-        if (room.phase !== "round") this.votes(room);
-      }
-      for (const v of [...room.players.values()]) {
-        if (v.dummy) {
-          if (v.alive === false && now - v.died > 6e3 && room.phase === "round") {
-            Object.assign(v, { alive: true, arms: [0, 0], held: null, pull: null, ko: 0, hp: 100, home_: 0, at: [...v.home] });
-            this.all(room, { t: "pl", p: this.view(v), at: v.home, fresh: 1 });
-          }
-          continue;
-        }
-        if (now - v.heard > SILENT) {
-          const sock = v.sock;
-          this.tell(v, { t: "kicked", text: "you were away for too long" });
-          await this.leave(v, true);
-          sock.close();
-          continue;
-        }
-        if (v.alive === false && v.home_ && now > v.home_) {
-          const hunt = v.part && room.phase === "round";
-          this.go(v, v.map === "party" ? "party" : "plant", hunt ? "hunt" : "");
-          if (hunt) this.say(v, "YOU ARE OUT\nwatch the monster cam until the round ends");
-        }
-        if (v.map === "hq" && !RANK[v.acc.role]) this.go(v, "plant");
-        if (v.bleed && now > v.bleed && v.alive !== false) {
-          v.bleed = 0;
-          const k = [...room.players.values()].find((q) => q.monster && q.part);
-          const ev = { t: "ev", e: "kill", v: v.id, by: k ? k.id : 0, how: "bled" };
-          this.dead(k || null, v, ev);
-          ev.b = this.body(v);
-          this.near(room, v.map, ev);
-          this.judge(room);
-        }
-        if (v.held && now - v.heldT > 25e3) this.release(room, v);
-        if (v.webbed && now > v.webbed.until) this.loosen(v);
-        if (v.hp < 100 && now - (v.hurtT || 0) > 6e3) v.hp = Math.min(100, v.hp + 2);
-        if (now - (v.clockT || 0) >= 1e3) {
-          const dt = Math.min(3e3, now - (v.clockT || now));
-          v.clockT = now;
-          this.clock(v, now, dt);
-          this.muteOver(v, now);
-          this.tickPow(v);
-        }
-        if (v.acc.dirty && now - (v.saved || 0) > 2e4) {
-          v.saved = now;
-          await this.flush(v.acc);
-        }
-      }
-      this.tickMines(room, now);
-      for (const [id, f] of room.faces) if (!room.players.has(id) && now - f.t > 12e4) room.faces.delete(id);
-      for (const it of [...room.items.values()]) if (!it.h && now > it.end) this.drop(room, it);
-    }
-  }
-  on_watch(p, m) {
-    p.watch = !!m.on && p.map === "plant";
-    if (p.watch && p.room.map) this.tell(p, { t: "scene", map: p.room.map, items: this.items(p.room, p.room.map), doors: this.doorList(p.room, p.room.map, Date.now()) });
-  }
-};
-Object.assign(Game.prototype, account, staff, places, party, social, control, web, crew, extras);
-var wire = /* @__PURE__ */ __name((it) => ({ i: it.i, k: it.k, t: it.t, s: it.s, m: it.m, p: it.p, q: it.q || 0, v: it.v || void 0, by: it.by || 0, h: it.h || null, h2: it.h2 || void 0, o: it.o, b: it.b }), "wire");
-function forward(u) {
-  const big = u & 3, c = [];
-  for (let i = 0; i < 3; i++) c.push(((u >>> 2 + i * 10 & 1023) / 1023 - 0.5) * 1.41421356);
-  const w = Math.sqrt(Math.max(0, 1 - c[0] * c[0] - c[1] * c[1] - c[2] * c[2])), q = [];
-  for (let i = 0, k = 0; i < 4; i++) q.push(i === big ? w : c[k++]);
-  const [x, y, z, s] = q;
-  return [-2 * (x * z + s * y), -2 * (y * z - s * x), -(1 - 2 * (x * x + y * y))];
-}
-__name(forward, "forward");
-
-// src/worker.js
-var answer = /* @__PURE__ */ __name((r) => new Response(r.body, { status: r.status, headers: r.headers }), "answer");
-var info = /* @__PURE__ */ __name((request) => ({ ip: request.headers.get("cf-connecting-ip") || "", ua: request.headers.get("user-agent") || "", country: request.cf && request.cf.country || "" }), "info");
-var GorrilaServer = class extends DurableObject {
-  static {
-    __name(this, "GorrilaServer");
-  }
-  constructor(ctx, env) {
-    super(ctx, env);
-    const s = ctx.storage;
-    this.game = new Game({ get: /* @__PURE__ */ __name((k) => s.get(k), "get"), put: /* @__PURE__ */ __name((k, v) => s.put(k, v), "put"), del: /* @__PURE__ */ __name((k) => s.delete(k), "del"), list: /* @__PURE__ */ __name((prefix) => s.list({ prefix }), "list") }, env.OWNER_CODE);
-    this.live = 0;
-  }
-  async fetch(request) {
-    const path = new URL(request.url).pathname, phone = path.startsWith("/control");
-    if (request.headers.get("Upgrade") !== "websocket") {
-      let body = {};
-      try {
-        const t = await request.text();
-        if (t.length < 2e3) body = JSON.parse(t) || {};
-      } catch {
-      }
-      return answer(json(await this.game.login(body, info(request))));
-    }
-    const [client, server] = Object.values(new WebSocketPair());
-    server.accept();
-    try {
-      server.binaryType = "arraybuffer";
-    } catch {
-    }
-    const send = /* @__PURE__ */ __name((t) => server.send(t), "send"), hang = /* @__PURE__ */ __name(() => {
-      try {
-        server.close(1e3, "bye");
-      } catch {
-      }
-    }, "hang");
-    const c = phone ? this.game.openWeb(send, hang, info(request)) : this.game.open(send, hang);
-    if (this.live++ === 0) this.timer = setInterval(() => this.game.tick().catch((e) => console.log("tick", e && e.stack)), 100);
-    let done = false;
-    const end = /* @__PURE__ */ __name(() => {
-      if (done) return;
-      done = true;
-      c.close();
-      if (--this.live === 0) clearInterval(this.timer);
-    }, "end");
-    server.addEventListener("message", (e) => c.message(e.data));
-    server.addEventListener("close", end);
-    server.addEventListener("error", end);
-    return new Response(null, { status: 101, webSocket: client });
-  }
-};
-var worker_default = {
-  fetch(request, env) {
-    const url = new URL(request.url), main = /* @__PURE__ */ __name(() => env.GAME.get(env.GAME.idFromName("main")).fetch(request), "main");
-    if (request.headers.get("Upgrade") === "websocket") {
-      const from = request.headers.get("origin");
-      if (url.pathname.startsWith("/control") && from && new URL(from).host !== url.host) return new Response("no", { status: 403 });
-      return main();
-    }
-    if (url.pathname === "/control/login") return request.method === "POST" ? main() : new Response("no", { status: 405 });
-    const p = page(url.pathname);
-    return p ? answer(p) : new Response(HOME);
-  }
-};
-export {
-  GorrilaServer,
-  worker_default as default
-};
+  /** nothing solid between two
